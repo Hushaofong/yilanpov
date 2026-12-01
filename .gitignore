@@ -1,0 +1,7 @@
+node_modules/
+# Session credentials — never commit
+*.cookies.json
+cookies.txt
+state.json
+.social-reader/
+*.png
