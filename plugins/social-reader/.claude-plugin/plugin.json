@@ -1,6 +1,6 @@
 {
   "name": "social-reader",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Read-only browsing of Instagram, Threads and Facebook posts and profiles for Claude (讓 Claude 瀏覽 IG、Threads、FB 貼文)",
   "author": { "name": "Hushaofong" },
   "repository": "https://github.com/Hushaofong/yilanpov",

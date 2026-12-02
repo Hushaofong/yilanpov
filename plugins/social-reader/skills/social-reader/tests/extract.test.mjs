@@ -185,3 +185,27 @@ test('mergePostLists: fills lite IG records from embed data, undated last', asyn
   assert.deepEqual(out.map((p) => p.id), ['B', 'A', 'PIN']);
   assert.equal(out[1].stats.likes, 1);
 });
+
+test('parseSince / parseCount / rankPosts', async () => {
+  const { parseSince, parseCount, rankPosts } = await import('../scripts/lib/extract.mjs');
+  const now = new Date('2026-12-02T00:00:00Z');
+  assert.equal(parseSince('7d', now).toISOString(), '2026-11-25T00:00:00.000Z');
+  assert.equal(parseSince('24h', now).toISOString(), '2026-12-01T00:00:00.000Z');
+  assert.equal(parseSince(undefined), null);
+  assert.throws(() => parseSince('soon'));
+  assert.equal(parseCount('1.7K'), 1700);
+  assert.equal(parseCount('2.3萬'), 23000);
+  assert.equal(parseCount('1,234'), 1234);
+  const posts = [
+    { id: 'old', text: 'old hit', created_at: '2026-11-01T00:00:00Z', stats: { likes: 9999, comments: 999 } },
+    { id: 'talk', text: 'debate', created_at: '2026-12-01T00:00:00Z', stats: { likes: 10, comments: 80, reposts: 5 } },
+    { id: 'liked', text: 'pretty', created_at: '2026-11-30T00:00:00Z', stats: { likes: 500, comments: 2 } },
+    { id: 'fb', text: 'fb post', created_at: null, stats: { reactions_text: '1.2K', comments_text: '30' } },
+    { id: 'reply', text: 're', created_at: '2026-12-01T00:00:00Z', reply_to: 'x', stats: { likes: 1e6 } },
+  ];
+  const since = parseSince('7d', now);
+  assert.deepEqual(rankPosts(posts, { sort: 'discussion', since, limit: 3 }).map((p) => p.id), ['talk', 'fb', 'liked']);
+  assert.deepEqual(rankPosts(posts, { sort: 'likes', since, limit: 3 }).map((p) => p.id), ['fb', 'liked', 'talk']);
+  assert.deepEqual(rankPosts(posts, { sort: 'likes', since, limit: 3, requireDate: true }).map((p) => p.id), ['liked', 'talk']);
+  assert.deepEqual(rankPosts(posts, { sort: 'recent', limit: 2 }).map((p) => p.id), ['talk', 'liked']);
+});

@@ -6,6 +6,8 @@
 //   node social.mjs shot  <url> --out page.png       # screenshot only (for vision models)
 //   node social.mjs login <instagram|threads|facebook> [--state file]   # headed login, saves session
 //   node social.mjs setup                            # download browser engine now (otherwise done on first use)
+//   node social.mjs search "<keyword>[,keyword2...]" [--platform threads|instagram|facebook|all]
+//                         [--since 7d] [--sort engagement|discussion|likes|comments|views|recent] [--limit 5]
 //
 // Common options:
 //   --state <file>      Playwright storage-state JSON (default: $SOCIAL_READER_STATE or ~/.social-reader/state.json if it exists)
@@ -26,7 +28,7 @@ import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  resolveTarget, parseJsonish, embeddedJsonFromScript, extractPosts, postFromOpenGraph, postsFromFacebookPluginCards, mergePostLists, detectLoginWall, toMarkdown,
+  resolveTarget, parseJsonish, embeddedJsonFromScript, extractPosts, postFromOpenGraph, postsFromFacebookPluginCards, mergePostLists, parseSince, rankPosts, detectLoginWall, toMarkdown,
 } from './lib/extract.mjs';
 
 // ---------- args ----------
@@ -46,7 +48,7 @@ function parseArgs(argv) {
 
 const args = parseArgs(process.argv.slice(2));
 const [cmd, target] = args._;
-const HELP = fs.readFileSync(new URL(import.meta.url)).toString().split('\n').slice(1, 23).map((l) => l.replace(/^\/\/ ?/, '')).join('\n');
+const HELP = fs.readFileSync(new URL(import.meta.url)).toString().split('\n').slice(1, 25).map((l) => l.replace(/^\/\/ ?/, '')).join('\n');
 
 if (!cmd || args.help || cmd === 'help') { console.log(HELP); process.exit(cmd ? 0 : 1); }
 
@@ -477,8 +479,78 @@ async function cmdSetup(pw) {
   return { ok: true, chromium: version, runtime: RUNTIME_DIR };
 }
 
+// ---------- search ----------
+async function collectFromPage(context, url, platform, { scrolls = 4 } = {}) {
+  const page = await context.newPage();
+  try {
+    const collect = captureJson(page);
+    await goto(page, url);
+    for (let i = 0; i < scrolls; i++) { await page.mouse.wheel(0, 4000); await settle(page, 1800); }
+    const roots = [...(await inlineJson(page)), ...(await collect())];
+    const text = await visibleText(page, 3000);
+    return { posts: extractPosts(roots, platform).posts, finalUrl: page.url(), walled: detectLoginWall(page.url(), text) };
+  } catch (e) {
+    return { posts: [], finalUrl: url, walled: false, error: String(e.message || e).slice(0, 200) };
+  } finally { await page.close(); }
+}
+
+async function cmdSearch(pw) {
+  const queries = String(target).split(/[,，、]/).map((q) => q.trim()).filter(Boolean);
+  const platforms = String(args.platform || 'threads').toLowerCase() === 'all' ? ['threads', 'instagram', 'facebook'] : String(args.platform || 'threads').toLowerCase().split(',');
+  const limit = Number(args.limit || 5);
+  const sort = args.sort || 'engagement';
+  const since = parseSince(args.since);
+  const scrolls = Number(args.scrolls || 4);
+  const { browser, context, loggedInState } = await openContext(pw, { headed: !!args.headed });
+  const warnings = [];
+  const sources = [];
+  let all = [];
+  try {
+    for (const platform of platforms) {
+      for (const q of queries) {
+        let url;
+        if (platform === 'threads') url = `https://www.threads.com/search?q=${encodeURIComponent(q)}&serp_type=default`;
+        else if (platform === 'instagram') url = `https://www.instagram.com/explore/tags/${encodeURIComponent(q.replace(/^#/, '').replace(/\s+/g, ''))}/`;
+        else if (platform === 'facebook') url = `https://www.facebook.com/hashtag/${encodeURIComponent(q.replace(/^#/, '').replace(/\s+/g, ''))}`;
+        else throw new Error(`Unknown --platform ${platform}`);
+        const r = await collectFromPage(context, url, platform, { scrolls });
+        sources.push({ platform, query: q, url, final_url: r.finalUrl, found: r.posts.length, error: r.error });
+        if (r.walled && !r.posts.length) warnings.push(`${platform} "${q}": login required for search. Use --cookies or \`login\`.`);
+        if (platform === 'facebook' && !loggedInState) warnings.push('Facebook keyword search needs a logged-in session; without it only hashtag pages are tried and results are sparse.');
+        all.push(...r.posts.map((p) => ({ ...p, matched_query: q })));
+      }
+    }
+    // de-duplicate across queries
+    const seen = new Map();
+    for (const p of all) { const k = `${p.platform}:${p.id || (p.text || '').slice(0, 60)}`; if (!seen.has(k)) seen.set(k, p); }
+    all = [...seen.values()];
+
+    // Instagram tag pages give lite records (no date/likes): fetch details for the most promising few.
+    const lite = all.filter((p) => p.platform === 'instagram' && !p.created_at && p.id);
+    if (lite.length) {
+      const budget = Math.min(lite.length, Number(args.enrich ?? Math.max(limit * 2, 6)));
+      lite.sort((a, b) => (b.stats?.views || 0) - (a.stats?.views || 0));
+      for (const p of lite.slice(0, budget)) {
+        const full = await instagramEmbed(context, p.id);
+        if (full) Object.assign(p, { created_at: full.created_at || p.created_at, stats: { ...p.stats, ...full.stats }, text: p.text || full.text });
+      }
+      if (lite.length > budget) warnings.push(`Instagram: fetched details for ${budget} of ${lite.length} tag results (raise with --enrich N).`);
+    }
+  } finally {
+    await browser.close();
+  }
+  const undated = since ? all.filter((p) => !p.created_at).length : 0;
+  if (undated) warnings.push(`${undated} result(s) have no known date and were kept; check created_at before calling them "this week".`);
+  const posts = rankPosts(all, { sort, since, limit, requireDate: !!args['strict-date'] });
+  if (!posts.length) warnings.push('No matching posts. Try other keywords, a longer --since, or a logged-in session.');
+  return {
+    kind: 'search', queries, platforms, sort, since: since?.toISOString() || null, logged_in_session: loggedInState,
+    fetched_at: new Date().toISOString(), candidates: all.length, posts, sources, warnings,
+  };
+}
+
 // ---------- main ----------
-const handlers = { read: cmdRead, feed: cmdFeed, shot: cmdShot, login: cmdLogin, setup: cmdSetup };
+const handlers = { read: cmdRead, feed: cmdFeed, shot: cmdShot, login: cmdLogin, setup: cmdSetup, search: cmdSearch };
 if (!handlers[cmd]) { console.error(`Unknown command: ${cmd}\n\n${HELP}`); process.exit(1); }
 if (cmd !== 'login' && cmd !== 'setup' && !target) { console.error(`Missing target.\n\n${HELP}`); process.exit(1); }
 

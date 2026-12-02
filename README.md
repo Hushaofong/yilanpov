@@ -47,10 +47,22 @@ curl -fsSL https://raw.githubusercontent.com/Hushaofong/yilanpov/HEAD/install.sh
 - 「摘要 @帳號 這週的 IG 貼文」
 - 「這個粉專最近有什麼活動？https://www.facebook.com/粉專」
 
+- 「找這週 Threads 上跟宜蘭有關、最熱門的 5 篇」
+- 「餐飲業這週討論度最高的 3 篇文章」（Claude 會自動拆成 咖啡廳、手搖飲、餐廳 等關鍵字一起搜）
+
+### 搜尋能力（不用登入）
+
+| 平台 | 關鍵字搜尋 | 備註 |
+|---|---|---|
+| Threads | ✅ 每個關鍵字約 20 篇熱門結果，含時間、讚、留言、轉發 | 最推薦 |
+| Instagram | 🟡 只能搜英文 hashtag（如 `yilan`），中文 hashtag 需要登入 | 不一定知道發文日期 |
+| Facebook | ❌ 搜尋需要登入 | |
+
 也可以自己在終端機執行：
 
 ```bash
 node ~/.claude/skills/social-reader/scripts/social.mjs feed threads:zuck --limit 3 --format md
+node ~/.claude/skills/social-reader/scripts/social.mjs search "咖啡廳,手搖飲,餐廳" --since 7d --sort discussion --limit 3 --format md
 ```
 
 ## 需要登入的內容

@@ -250,6 +250,66 @@ export function extractPosts(roots, platform) {
   return { posts: [...posts.values()], comments: [...comments.values()] };
 }
 
+/** Parse "7d", "24h", "2w", "30m" (minutes), or an ISO date into a Date; null if empty. */
+export function parseSince(value, now = new Date()) {
+  if (!value || value === true) return null;
+  const m = String(value).trim().match(/^(\d+)\s*(m|h|d|w)$/i);
+  if (m) {
+    const ms = { m: 60e3, h: 3600e3, d: 86400e3, w: 7 * 86400e3 }[m[2].toLowerCase()];
+    return new Date(now.getTime() - Number(m[1]) * ms);
+  }
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) throw new Error(`Bad --since value: ${value} (use e.g. 7d, 24h, 2w or 2026-11-25)`);
+  return d;
+}
+
+/** "1.7K" / "2.3萬" / "1,234" -> number */
+export function parseCount(v) {
+  if (typeof v === 'number') return v;
+  if (typeof v !== 'string') return 0;
+  const m = v.replace(/,/g, '').trim().match(/^([\d.]+)\s*([KkMm萬千]?)/);
+  if (!m) return 0;
+  const mult = { k: 1e3, K: 1e3, m: 1e6, M: 1e6, 萬: 1e4, 千: 1e3 }[m[2]] || 1;
+  return Math.round(parseFloat(m[1]) * mult);
+}
+
+/** Normalised engagement numbers for a post, whatever platform it came from. */
+export function engagement(p) {
+  const s = p.stats || {};
+  const likes = parseCount(s.likes ?? s.reactions_text ?? s.likes_text);
+  const comments = parseCount(s.comments ?? s.comments_text);
+  const shares = parseCount(s.reposts ?? s.shares_text) + parseCount(s.quotes);
+  const views = parseCount(s.views);
+  return {
+    likes, comments, shares, views,
+    discussion: comments + shares, // 討論度: people replying / quoting / sharing
+    score: likes + 3 * comments + 5 * shares + views / 100,
+  };
+}
+
+/**
+ * Filter by date and rank.
+ * sort: "engagement" (default) | "discussion" | "likes" | "comments" | "views" | "recent"
+ * Posts with unknown dates are kept unless requireDate is set (they are flagged by the caller).
+ */
+export function rankPosts(posts, { sort = 'engagement', since = null, limit = 10, requireDate = false } = {}) {
+  let list = posts.filter((p) => (p.text || p.media?.length) && !p.reply_to);
+  if (since) list = list.filter((p) => (p.created_at ? new Date(p.created_at) >= since : !requireDate));
+  const key = {
+    engagement: (p) => engagement(p).score,
+    discussion: (p) => engagement(p).discussion * 1e6 + engagement(p).score,
+    likes: (p) => engagement(p).likes,
+    comments: (p) => engagement(p).comments,
+    views: (p) => engagement(p).views,
+    recent: (p) => (p.created_at ? Date.parse(p.created_at) : 0),
+  }[sort];
+  if (!key) throw new Error(`Unknown --sort ${sort} (engagement|discussion|likes|comments|views|recent)`);
+  return list
+    .map((p) => ({ ...p, engagement: engagement(p) }))
+    .sort((a, b) => key(b) - key(a))
+    .slice(0, limit);
+}
+
 /** Merge two lists of posts by id: fill missing fields of `base` from `extra`, append the rest; newest first, undated last. */
 export function mergePostLists(base, extra) {
   const byId = new Map(base.map((p) => [p.id, p]));
@@ -363,10 +423,12 @@ export function detectLoginWall(finalUrl, pageText = '') {
 /** Render results as compact Markdown for agents that prefer prose. */
 export function toMarkdown(result) {
   const lines = [];
-  lines.push(`# ${result.platform} · ${result.kind} · ${result.url}`);
+  if (result.kind === 'search') {
+    lines.push(`# Search: ${result.queries.join(', ')} · ${result.platforms.join('+')} · sort=${result.sort}${result.since ? ` · since ${result.since.slice(0, 10)}` : ''} · ${result.posts.length}/${result.candidates} posts`);
+  } else lines.push(`# ${result.platform} · ${result.kind} · ${result.url}`);
   if (result.warnings?.length) lines.push('', ...result.warnings.map((w) => `> ⚠️ ${w}`));
   result.posts.forEach((p, i) => {
-    const who = p.author?.username ? `@${p.author.username}` : p.author?.name || 'unknown';
+    const who = `${result.kind === 'search' ? `[${p.platform}] ` : ''}${p.author?.username ? `@${p.author.username}` : p.author?.name || 'unknown'}`;
     const when = p.created_at || (p.posted_ago ? `${p.posted_ago} ago` : '');
     lines.push('', `## ${i + 1}. ${who}${when ? ` — ${when}` : ''}${p.is_main ? ' (main post)' : ''}`);
     if (p.url) lines.push(p.url);

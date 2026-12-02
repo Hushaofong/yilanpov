@@ -27,6 +27,7 @@ Run from the skill directory, or use the full path to `scripts/social.mjs`:
 | Goal | Command |
 |---|---|
 | Read one post with its replies/comments | `node scripts/social.mjs read "<post url>"` |
+| Search a topic, ranked | `node scripts/social.mjs search "<kw1,kw2,...>" [--platform threads\|instagram\|facebook\|all] [--since 7d] [--sort engagement\|discussion\|likes\|comments\|views\|recent] [--limit 5]` |
 | Latest posts of an account/page | `node scripts/social.mjs feed ig:<user>` · `threads:<user>` · `fb:<page>` · or a profile URL |
 | Markdown instead of JSON | add `--format md` |
 | Add a screenshot (for vision) | add `--screenshot /tmp/post.png`, then view the PNG |
@@ -37,6 +38,40 @@ Run from the skill directory, or use the full path to `scripts/social.mjs`:
 Accepted URLs: `instagram.com/p|reel|tv/<code>`, `threads.com|threads.net/@user/post/<code>`,
 `facebook.com/<page>/posts/...`, `story.php?story_fbid=...`, `permalink.php`, `/videos/`, `/reel/`, `/share/...`,
 `fb.watch/...`, `m.`/`mbasic.` variants, and profile URLs. Tracking parameters are removed automatically.
+
+## Searching and ranking ("熱門", "討論度最高", "本週")
+
+`search` loads each platform's search page for every keyword, merges and de-duplicates the results, filters
+them by `--since`, and ranks them. Each returned post gets an `engagement` object
+(`likes, comments, shares, views, discussion, score`) and a `matched_query`.
+
+How to turn the user's request into options:
+
+| User says | Options |
+|---|---|
+| 「跟 X 有關的文章」 | `search "X"`; add 1-3 close synonyms, comma-separated |
+| 「本週／這週」 | `--since 7d` · 「今天」 `--since 24h` · 「這個月」 `--since 30d` |
+| 「熱門」「最紅」 | `--sort engagement` (default) |
+| 「討論度最高」「最多人討論」 | `--sort discussion` (comments + reposts/quotes/shares) |
+| 「最多讚」 / 「最新」 | `--sort likes` / `--sort recent` |
+| 「N 篇」 | `--limit N` |
+| 「某產業／類別」 | Expand the industry into 3-6 concrete keywords the public would actually write (e.g. 餐飲 → `咖啡廳,手搖飲,餐廳,早午餐`; 觀光 → `住宿,民宿,景點,旅遊`) and pass them together. Tell the user which keywords you used. |
+| 「IG」「FB」「全部平台」 | `--platform instagram` / `facebook` / `all`. Default is Threads, which has the best logged-out search. |
+
+What search can and can't do without login (tested Dec 2026):
+- **Threads**: keyword search works, about 20 top results per keyword with dates and full stats. This is the best source.
+- **Instagram**: hashtag pages work for **Latin-letter tags** only (`yilan`, `taiwanfood`). CJK tags (`宜蘭美食`) redirect to login.
+  Tag results are "popular", not time-bounded, and dates are often unknown, so `--since` can't reliably filter them.
+  The top results get likes and comments fetched one by one (`--enrich N`, default `2×limit`).
+- **Facebook**: keyword search requires login. Without it, only `facebook.com/hashtag/<tag>` is tried, and results are sparse.
+- There is **no global "trending" feed** without login. For 「本週熱門」 with no topic, ask for a topic, or run `feed` on a few relevant
+  accounts and rank the results yourself.
+- Results come from each platform's own top-results ranking, so they're a sample, not a complete census. Say so when you report
+  "the most discussed". Keywords can be ambiguous across languages (`yilan` is also Turkish for "snake"). Drop off-topic hits before you answer.
+- Each keyword is one page load. Keep keyword lists short (≤6).
+
+When you report results, list them in rank order with author, date, a one-line summary, the key numbers
+(💬 comments / 👍 likes / 🔁 shares) and the post URL.
 
 ## Output (JSON)
 
