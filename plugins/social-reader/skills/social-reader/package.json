@@ -1,6 +1,6 @@
 {
   "name": "social-reader-skill",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Read-only Instagram / Threads / Facebook post reader for AI agents",
   "type": "module",

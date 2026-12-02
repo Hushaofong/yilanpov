@@ -60,6 +60,40 @@ export function parseJsonish(text) {
   return out;
 }
 
+/**
+ * Pull JSON that is embedded as a *string* inside a JS bundle, e.g. Instagram embeds:
+ *   requireLazy([...], function(){ ... "contextJSON":"{\"context\":{...}}" ... })
+ * Any key ending in "JSON" whose value is a JSON-encoded object is decoded.
+ */
+export function embeddedJsonFromScript(text) {
+  const out = [];
+  if (!text || !text.includes('JSON":"')) return out;
+  const re = /"(\w*JSON)":("(?:[^"\\]|\\.)*")/g;
+  let m;
+  while ((m = re.exec(text))) {
+    try {
+      const inner = JSON.parse(m[2]);
+      if (typeof inner !== 'string' || !/^\s*[{[]/.test(inner)) continue;
+      const obj = JSON.parse(inner);
+      fillOwnerFromContext(obj);
+      out.push(obj);
+    } catch { /* not JSON */ }
+  }
+  return out;
+}
+
+/** IG profile embeds list posts under context.graphql_media without owner.username; copy it from the context. */
+function fillOwnerFromContext(obj) {
+  const ctx = obj?.context;
+  if (!ctx?.username || !Array.isArray(ctx.graphql_media)) return;
+  for (const item of ctx.graphql_media) {
+    const media = item?.shortcode_media || item;
+    if (media && typeof media === 'object') {
+      media.owner = { ...(media.owner || {}), username: media.owner?.username || ctx.username, full_name: media.owner?.full_name || ctx.full_name };
+    }
+  }
+}
+
 /** Depth-first walk over a JSON value, calling visit(obj) for every object. */
 export function walk(root, visit, maxNodes = 500000) {
   const stack = [root];
@@ -83,7 +117,7 @@ function metaMedia(o) {
   const media = [];
   for (const it of items) {
     const video = firstUrl(it.video_versions);
-    const image = firstUrl(it.image_versions2?.candidates);
+    const image = firstUrl(it.image_versions2?.candidates) || it.display_uri || null;
     if (video) media.push({ type: 'video', url: video, thumbnail: image });
     else if (image) media.push({ type: 'image', url: image, alt: it.accessibility_caption || undefined });
   }
@@ -182,8 +216,17 @@ export function toFacebookComment(o) {
 export function extractPosts(roots, platform) {
   const posts = new Map();
   const comments = new Map();
+  // Items inside a multi-photo post (IG sidecar children) look like posts themselves; skip them.
+  const children = new Set();
   for (const root of roots) {
     walk(root, (o) => {
+      for (const e of o.edge_sidecar_to_children?.edges || []) if (e?.node) children.add(e.node);
+      for (const c of Array.isArray(o.carousel_media) ? o.carousel_media : []) if (c) children.add(c);
+    });
+  }
+  for (const root of roots) {
+    walk(root, (o) => {
+      if (children.has(o)) return;
       if (platform === 'facebook') {
         const c = toFacebookComment(o);
         if (c) { comments.set(c.text, c); return; }
@@ -207,16 +250,73 @@ export function extractPosts(roots, platform) {
   return { posts: [...posts.values()], comments: [...comments.values()] };
 }
 
+/** Merge two lists of posts by id: fill missing fields of `base` from `extra`, append the rest; newest first, undated last. */
+export function mergePostLists(base, extra) {
+  const byId = new Map(base.map((p) => [p.id, p]));
+  const out = base.map((p) => (byId.get(p.id) === p && extra.find((e) => e.id === p.id) ? mergePost(p, extra.find((e) => e.id === p.id)) : p));
+  for (const e of extra) if (!byId.has(e.id)) out.push(e);
+  const dated = out.filter((p) => p.created_at).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  return [...dated, ...out.filter((p) => !p.created_at)];
+}
+
 function mergePost(a, b) {
   const out = { ...a };
   for (const [k, v] of Object.entries(b)) {
     if (v == null || v === '') continue;
-    if (k === 'stats') out.stats = { ...(a.stats || {}), ...v };
+    if (k === 'stats') out.stats = { ...v, ...(a.stats || {}) };
     else if (k === 'media') out.media = (a.media?.length || 0) >= v.length ? a.media : v;
     else if (k === 'author') out.author = { ...(a.author || {}), ...Object.fromEntries(Object.entries(v).filter(([, x]) => x != null)) };
     else if (out[k] == null || out[k] === '') out[k] = v;
   }
   return out;
+}
+
+const COUNT_RE = /^[\d.,]+\s*[KkMm萬千]?$/;
+const DURATION_RE = /^\d{1,2}:\d{2}(:\d{2})?$/;
+const RELTIME_RE = /^(\d+\s*(s|m|h|d|w|y|mo|min|hr|hrs|分鐘|小時|天|週|周|個月|年)|Just now|剛剛|昨天.*|Yesterday.*|\d{1,2}月\d{1,2}日.*|\d{4}年.*|[A-Z][a-z]{2,8} \d{1,2}(, \d{4})?( at .*)?)$/;
+
+/**
+ * Facebook's public Page plugin (plugins/page.php?tabs=timeline) renders each post as a card whose
+ * [dir=auto] texts are: author, time, [shared-from author, time], text, [video duration], reactions, comments, shares.
+ * `cards` is an array of those text lists.
+ */
+export function postsFromFacebookPluginCards(cards, pageUrl) {
+  const posts = [];
+  for (const raw of cards) {
+    const spans = raw.map((s) => String(s || '').trim()).filter(Boolean);
+    if (spans.length < 3 || !RELTIME_RE.test(spans[1])) continue;
+    const author = spans[0];
+    const time = spans[1];
+    let rest = spans.slice(2);
+    let sharedFrom;
+    if (rest.length >= 2 && RELTIME_RE.test(rest[1]) && !COUNT_RE.test(rest[0])) {
+      sharedFrom = rest[0];
+      rest = rest.slice(2);
+    }
+    const counts = [];
+    while (rest.length && COUNT_RE.test(rest[rest.length - 1]) && counts.length < 3) counts.unshift(rest.pop());
+    const textParts = rest.filter((s) => !DURATION_RE.test(s));
+    const hasVideo = rest.some((s) => DURATION_RE.test(s));
+    const stats = {};
+    const [reactions, comments, shares] = counts.length === 3 ? counts : counts.length === 2 ? [counts[0], counts[1], undefined] : [counts[0]];
+    if (reactions) stats.reactions_text = reactions;
+    if (comments) stats.comments_text = comments;
+    if (shares) stats.shares_text = shares;
+    posts.push({
+      platform: 'facebook',
+      id: null,
+      url: pageUrl,
+      author: { name: author },
+      text: textParts.join('\n\n'),
+      created_at: null,
+      posted_ago: time,
+      stats,
+      media: hasVideo ? [{ type: 'video', url: null }] : [],
+      shared_from: sharedFrom,
+      source: 'facebook-page-plugin',
+    });
+  }
+  return posts;
 }
 
 /** Turn OpenGraph meta into a minimal post (fallback when no JSON payload was found). */
@@ -267,12 +367,14 @@ export function toMarkdown(result) {
   if (result.warnings?.length) lines.push('', ...result.warnings.map((w) => `> ⚠️ ${w}`));
   result.posts.forEach((p, i) => {
     const who = p.author?.username ? `@${p.author.username}` : p.author?.name || 'unknown';
-    lines.push('', `## ${i + 1}. ${who}${p.created_at ? ` — ${p.created_at}` : ''}${p.is_main ? ' (main post)' : ''}`);
+    const when = p.created_at || (p.posted_ago ? `${p.posted_ago} ago` : '');
+    lines.push('', `## ${i + 1}. ${who}${when ? ` — ${when}` : ''}${p.is_main ? ' (main post)' : ''}`);
     if (p.url) lines.push(p.url);
+    if (p.shared_from) lines.push(`(shared from ${p.shared_from})`);
     if (p.text) lines.push('', p.text);
     const st = Object.entries(p.stats || {}).map(([k, v]) => `${k}: ${v}`).join(' · ');
     if (st) lines.push('', `_${st}_`);
-    if (p.media?.length) lines.push('', ...p.media.map((m) => `- [${m.type}](${m.url})`));
+    if (p.media?.length) lines.push('', ...p.media.map((m) => (m.url ? `- [${m.type}](${m.url})` : `- (${m.type})`)));
   });
   if (result.comments?.length) {
     lines.push('', '## Comments');

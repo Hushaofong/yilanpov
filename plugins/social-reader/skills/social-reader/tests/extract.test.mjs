@@ -120,3 +120,68 @@ test('toMarkdown renders posts and warnings', () => {
   assert.match(md, /likes: 1/);
   assert.match(md, /⚠️ w/);
 });
+
+test('embeddedJsonFromScript: Instagram profile embed contextJSON', async () => {
+  const { embeddedJsonFromScript } = await import('../scripts/lib/extract.mjs');
+  const context = { context: { username: 'natgeo', full_name: 'National Geographic', graphql_media: [
+    { shortcode_media: { shortcode: 'ABC123', taken_at_timestamp: 1796166651, owner: { id: '1' },
+      edge_media_to_caption: { edges: [{ node: { text: 'Pictures of the Year' } }] },
+      edge_liked_by: { count: 27537 }, edge_media_to_comment: { count: 98 }, display_url: 'https://cdn/x.jpg' } },
+  ] } };
+  // Same nesting Instagram uses: a JS call whose argument holds JSON encoded as a string
+  const script = `requireLazy(["X"],function(m){m.handle({"isProfileEmbed":true,"contextJSON":${JSON.stringify(JSON.stringify(context))}})});`;
+  const roots = embeddedJsonFromScript(script);
+  assert.equal(roots.length, 1);
+  const { posts } = extractPosts(roots, 'instagram');
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].author.username, 'natgeo');
+  assert.equal(posts[0].text, 'Pictures of the Year');
+  assert.equal(posts[0].stats.likes, 27537);
+  assert.equal(embeddedJsonFromScript('var a = 1;').length, 0);
+});
+
+test('postsFromFacebookPluginCards: plain, shared and video cards', async () => {
+  const { postsFromFacebookPluginCards } = await import('../scripts/lib/extract.mjs');
+  const posts = postsFromFacebookPluginCards([
+    ['NASA', '9h', 'As December arrives...', '3:02', '573', '19', '129'],
+    ['NASA', '1d', 'NASA Science', '1d', "We're living in a Golden Age", '845', '42', '58'],
+    ['宜蘭某粉專', '2天', '週末市集 🎉', '1.7K', '77'],
+    ['Header only'],
+    ['NASA', 'not a time', 'x', '1'],
+  ], 'https://www.facebook.com/NASA');
+  assert.equal(posts.length, 3);
+  assert.deepEqual(posts[0].stats, { reactions_text: '573', comments_text: '19', shares_text: '129' });
+  assert.equal(posts[0].media[0].type, 'video');
+  assert.equal(posts[0].text, 'As December arrives...');
+  assert.equal(posts[1].shared_from, 'NASA Science');
+  assert.equal(posts[1].text, "We're living in a Golden Age");
+  assert.equal(posts[2].posted_ago, '2天');
+  assert.deepEqual(posts[2].stats, { reactions_text: '1.7K', comments_text: '77' });
+});
+
+test('extractPosts: IG sidecar children are not separate posts', () => {
+  const parent = { shortcode: 'P1', owner: { username: 'u' }, taken_at_timestamp: 1700000000,
+    edge_media_to_caption: { edges: [{ node: { text: 'parent' } }] },
+    edge_sidecar_to_children: { edges: [
+      { node: { shortcode: 'C1', owner: { username: 'u' }, edge_media_to_caption: { edges: [{ node: { text: 'child' } }] }, display_url: 'https://cdn/c1.jpg' } },
+      { node: { shortcode: 'C2', owner: { username: 'u' }, edge_media_to_caption: { edges: [] }, display_url: 'https://cdn/c2.jpg' } },
+    ] } };
+  const { posts } = extractPosts([{ data: parent }], 'instagram');
+  assert.deepEqual(posts.map((p) => p.id), ['P1']);
+  assert.equal(posts[0].media.length, 2);
+});
+
+test('mergePostLists: fills lite IG records from embed data, undated last', async () => {
+  const { mergePostLists } = await import('../scripts/lib/extract.mjs');
+  const lite = [
+    { id: 'PIN', text: 'pinned', created_at: null, stats: {}, media: [] },
+    { id: 'A', text: 'a', created_at: null, stats: {}, media: [] },
+  ];
+  const full = [
+    { id: 'B', text: 'b', created_at: '2026-12-02T00:00:00.000Z', stats: { likes: 2 }, media: [] },
+    { id: 'A', text: 'a', created_at: '2026-12-01T00:00:00.000Z', stats: { likes: 1 }, media: [] },
+  ];
+  const out = mergePostLists(lite, full);
+  assert.deepEqual(out.map((p) => p.id), ['B', 'A', 'PIN']);
+  assert.equal(out[1].stats.likes, 1);
+});

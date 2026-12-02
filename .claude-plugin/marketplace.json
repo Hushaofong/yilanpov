@@ -7,7 +7,7 @@
       "name": "social-reader",
       "source": "./plugins/social-reader",
       "description": "Read-only browsing of Instagram, Threads and Facebook posts and profiles (讓 Claude 瀏覽 IG、Threads、FB 貼文)",
-      "version": "0.2.0"
+      "version": "0.3.0"
     }
   ]
 }

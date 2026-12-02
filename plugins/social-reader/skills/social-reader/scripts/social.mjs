@@ -26,7 +26,7 @@ import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  resolveTarget, parseJsonish, extractPosts, postFromOpenGraph, detectLoginWall, toMarkdown,
+  resolveTarget, parseJsonish, embeddedJsonFromScript, extractPosts, postFromOpenGraph, postsFromFacebookPluginCards, mergePostLists, detectLoginWall, toMarkdown,
 } from './lib/extract.mjs';
 
 // ---------- args ----------
@@ -199,8 +199,13 @@ function captureJson(page) {
 }
 
 async function inlineJson(page) {
-  const blobs = await page.$$eval('script[type="application/json"], script[type="application/ld+json"]', (els) => els.map((e) => e.textContent || ''));
-  return blobs.flatMap(parseJsonish);
+  const scripts = await page.$$eval('script', (els) => els.map((e) => [e.type || '', e.textContent || '']));
+  const out = [];
+  for (const [type, text] of scripts) {
+    if (/json/.test(type)) out.push(...parseJsonish(text));
+    else out.push(...embeddedJsonFromScript(text)); // e.g. Instagram embed "contextJSON"
+  }
+  return out;
 }
 
 async function openGraph(page) {
@@ -261,6 +266,30 @@ async function instagramEmbed(context, code) {
   } catch { return null; } finally { await page.close(); }
 }
 
+/** Instagram's public profile embed lists the latest ~6 posts without login. */
+async function instagramProfileEmbed(context, profileUrl) {
+  const username = new URL(profileUrl).pathname.split('/').filter(Boolean)[0];
+  if (!username) return [];
+  const page = await context.newPage();
+  try {
+    await goto(page, `https://www.instagram.com/${username}/embed/`);
+    return extractPosts(await inlineJson(page), 'instagram').posts.map((p) => ({ ...p, source: 'instagram-profile-embed' }));
+  } catch { return []; } finally { await page.close(); }
+}
+
+/** Facebook's public Page plugin shows the latest ~5 posts of a Page without login. */
+async function facebookPagePlugin(context, pageUrl) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ width: 500, height: 3000 });
+    await goto(page, `https://www.facebook.com/plugins/page.php?href=${encodeURIComponent(pageUrl)}&tabs=timeline&width=500&height=3000&small_header=true&hide_cover=true`);
+    const cards = await page.evaluate(() => [...document.querySelectorAll('a[target="_blank"]')]
+      .map((a) => [...a.querySelectorAll('[dir="auto"]')].filter((s) => !s.querySelector('[dir="auto"]')).map((s) => s.textContent))
+      .filter((spans) => spans.length >= 3));
+    return postsFromFacebookPluginCards(cards, pageUrl);
+  } catch { return []; } finally { await page.close(); }
+}
+
 async function threadsEmbed(context, url) {
   const page = await context.newPage();
   try {
@@ -297,7 +326,6 @@ async function cmdRead(pw) {
     const og = await openGraph(page);
     const text = await visibleText(page);
     const login = detectLoginWall(page.url(), text);
-    if (login) warnings.push('Login wall detected. Provide a session with --cookies or run `login` first (see SKILL.md).');
 
     let ordered = posts;
     if (t.code) {
@@ -326,6 +354,11 @@ async function cmdRead(pw) {
         const e = await facebookEmbed(context, t.url);
         if (e) result.embed_text = e;
       }
+    }
+    if (login) {
+      warnings.push(ordered.length
+        ? 'The site showed a login prompt; public content was still extracted, but comments/replies and some details may be missing. Use --cookies or `login` for full access.'
+        : 'Login wall detected. Provide a session with --cookies or run `login` first (see SKILL.md).');
     }
     result.posts = ordered;
     result.comments = comments;
@@ -362,7 +395,33 @@ async function cmdFeed(pw) {
     }
     posts = extractPosts([...roots, ...(await collect())], t.platform).posts;
     const text = await visibleText(page, 10000);
-    if (detectLoginWall(page.url(), text)) warnings.push('Login wall detected. Provide a session with --cookies or run `login` first (see SKILL.md).');
+    const walled = detectLoginWall(page.url(), text);
+    if (t.platform === 'instagram' && (!posts.length || posts.some((p) => !p.created_at))) {
+      // Logged-out profile pages give a lite record (no date/likes); the public embed has full data for the latest ~6.
+      const hadPosts = posts.length > 0;
+      posts = mergePostLists(posts, await instagramProfileEmbed(context, t.url));
+      if (!hadPosts && posts.length) warnings.push(`Instagram requires login for the full profile; showing the ${posts.length} most recent posts from the public profile embed. Use --cookies or \`login\` for more.`);
+      if (posts.some((p) => !p.created_at)) warnings.push('Some Instagram posts (often pinned ones) have no date or like counts without login; they are listed last.');
+    }
+    if (t.platform === 'facebook' && posts.length < limit) {
+      const plugin = await facebookPagePlugin(context, t.url);
+      const key = (p) => (p.text || '').slice(0, 60);
+      const byKey = new Map(posts.map((p) => [key(p), p]));
+      const extra = [];
+      for (const p of plugin) {
+        const prev = byKey.get(key(p));
+        if (!prev) { extra.push(p); continue; }
+        // same post from both sources: keep the richer record, add what the plugin knows
+        prev.posted_ago = prev.posted_ago || p.posted_ago;
+        prev.stats = { ...p.stats, ...prev.stats };
+        if (!prev.author?.name) prev.author = { ...(prev.author || {}), name: p.author?.name };
+      }
+      if (extra.length) {
+        posts = [...posts, ...extra];
+        if (walled) warnings.push(`Facebook requires login for the full Page; showing posts from the public Page plugin (no exact dates or per-post links). Use --cookies or \`login\` for more.`);
+      }
+    }
+    if (walled && !posts.length) warnings.push('Login wall detected. Provide a session with --cookies or run `login` first (see SKILL.md).');
 
     if (!posts.length) {
       // Fall back to permalinks found in the DOM so the agent can `read` them one by one
@@ -372,9 +431,8 @@ async function cmdFeed(pw) {
       result.page_text = text;
       if (!result.post_links.length) warnings.push('No posts found; see page_text and/or use --screenshot.');
     }
-    result.posts = posts
-      .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))
-      .slice(0, limit);
+    const allDated = posts.every((p) => p.created_at);
+    result.posts = (allDated ? [...posts].sort((a, b) => b.created_at.localeCompare(a.created_at)) : posts).slice(0, limit);
     if (args.text) result.page_text = text;
     result.final_url = page.url();
     if (args.screenshot) { await page.screenshot({ path: args.screenshot }); result.screenshot = path.resolve(args.screenshot); }

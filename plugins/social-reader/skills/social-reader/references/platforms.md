@@ -23,7 +23,10 @@ When Meta renames fields, add a new recogniser function and a fixture-based test
 
 ## Public, no-login entry points
 
-- IG post embed: `https://www.instagram.com/p/<code>/embed/captioned/` (DOM: `.Caption`, `.UsernameText`, `.EmbeddedMediaImage`)
+- IG post embed: `https://www.instagram.com/p/<code>/embed/captioned/`. Post data is in a `"contextJSON":"<JSON string>"` inside a JS bundle (legacy GraphQL shape). DOM fallback: `.Caption`, `.UsernameText`, `.EmbeddedMediaImage`
+- IG profile embed: `https://www.instagram.com/<user>/embed/`. `contextJSON.context.graphql_media[].shortcode_media` gives the latest 6 posts with `taken_at_timestamp`, `edge_liked_by`, `edge_media_to_comment`, and sidecar children. Owner username comes from `context.username`
+- IG logged-out profile page: lite `XIGPolaris*Media` objects (`code`, `caption`, `user`, `display_uri`), with no date or likes. Merged with the profile embed by `code`
+- FB Page plugin: `https://www.facebook.com/plugins/page.php?href=<page url>&tabs=timeline`. It's server-rendered HTML; each post is an `a[target=_blank]` card whose leaf `[dir=auto]` texts are author, time, [shared-from, time], text, [duration], reactions, comments, shares (see `postsFromFacebookPluginCards`)
 - Threads post embed: `https://www.threads.com/@<user>/post/<code>/embed`
 - FB post embed: `https://www.facebook.com/plugins/post.php?href=<urlencoded post url>&show_text=true`
 - OpenGraph meta on all three platforms, served to normal browsers (IG `og:description` format:

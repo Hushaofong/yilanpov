@@ -80,8 +80,17 @@ On failure the script prints `{"error": "..."}` and exits with code 1.
 
 ## Logged-in sessions (needed for most Instagram profiles and many FB pages and groups)
 
-What works without logging in (best effort, since Meta changes this often): single Threads posts and profiles,
-single IG posts (through the embed), and public FB page posts (through the embed or OpenGraph).
+What works without logging in (tested live in Dec 2026; Meta changes this often):
+
+| | Without login | Needs login |
+|---|---|---|
+| Threads | posts, profiles, replies with full stats | — |
+| Instagram post | caption, likes, comments, views (via public embed) | comments |
+| Instagram profile | latest ~6 posts with dates and stats (public profile embed), plus pinned posts without stats | older posts |
+| Facebook post | full text and date | comments, reactions |
+| Facebook Page | latest ~5 posts with full text and reaction/comment/share counts (public Page plugin; relative time like `9h`, no per-post links) | older posts, groups, personal profiles |
+
+Facebook sometimes redirects to its login page after a few quick logged-out visits from the same IP. Wait a few minutes or use a session.
 
 Two ways to provide a session. Both stay on the user's machine:
 
