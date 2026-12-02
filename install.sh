@@ -26,27 +26,27 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
-[ "$NODE_MAJOR" -ge 18 ] || fail "Node.js 18 以上才能使用（你的是 $(node -v)）。請到 https://nodejs.org 更新。"
+[ "${NODE_MAJOR}" -ge 18 ] || fail "Node.js 18 以上才能使用（你的是 $(node -v)）。請到 https://nodejs.org 更新。"
 command -v npm >/dev/null 2>&1 || fail "找不到 npm，請重新安裝 Node.js：https://nodejs.org"
 
 # 2. Download skill
-say "下載 social-reader（$REPO@$REF）..."
+say "下載 social-reader（${REPO}@${REF}）..."
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
-curl -fsSL "https://codeload.github.com/$REPO/tar.gz/$REF" -o "$TMP/src.tgz" \
-  || fail "下載失敗。請確認網路，以及 https://github.com/$REPO 是公開的 repo。"
-tar -xzf "$TMP/src.tgz" -C "$TMP"
-SRC="$(find "$TMP" -type d -path '*/plugins/social-reader/skills/social-reader' | head -n 1)"
-[ -n "$SRC" ] && [ -f "$SRC/SKILL.md" ] || fail "下載的檔案裡找不到 social-reader skill。"
+trap 'rm -rf "${TMP}"' EXIT
+curl -fsSL "https://codeload.github.com/${REPO}/tar.gz/${REF}" -o "${TMP}/src.tgz" \
+  || fail "下載失敗。請確認網路，以及 https://github.com/${REPO} 是公開的 repo。"
+tar -xzf "${TMP}/src.tgz" -C "${TMP}"
+SRC="$(find "${TMP}" -type d -path '*/plugins/social-reader/skills/social-reader' | head -n 1)"
+[ -n "${SRC}" ] && [ -f "${SRC}/SKILL.md" ] || fail "下載的檔案裡找不到 social-reader skill。"
 
-mkdir -p "$(dirname "$DEST")"
-rm -rf "$DEST"
-cp -R "$SRC" "$DEST"
-say "已安裝到 $DEST"
+mkdir -p "$(dirname "${DEST}")"
+rm -rf "${DEST}"
+cp -R "${SRC}" "${DEST}"
+say "已安裝到 ${DEST}"
 
 # 3. Browser engine
 say "安裝瀏覽器引擎（第一次約 1–5 分鐘）..."
-node "$DEST/scripts/social.mjs" setup >/dev/null || fail "瀏覽器引擎安裝失敗，請把上面的錯誤訊息截圖給開發者。"
+node "${DEST}/scripts/social.mjs" setup >/dev/null || fail "瀏覽器引擎安裝失敗，請把上面的錯誤訊息截圖給開發者。"
 
 echo
 say "完成！✅"
