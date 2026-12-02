@@ -10,16 +10,15 @@ return almost nothing, because the content is rendered by JavaScript or sits beh
 loads the page like a browser, collects the JSON the page itself uses (inline `<script type="application/json">`
 blobs and GraphQL/API responses), and turns it into clean post records.
 
-## Setup (once)
+## Setup
 
-```bash
-cd <this skill dir>            # e.g. .claude/skills/social-reader or ~/.claude/skills/social-reader
-npm install                    # installs playwright
-npx playwright install chromium
-```
+Nothing to do. On first use the script installs Playwright into `~/.social-reader/runtime` and downloads Chromium
+(1-5 minutes, progress shown on stderr). After that it's instant. To do it ahead of time, run `node scripts/social.mjs setup`.
 
-If Playwright and Chromium are already installed globally, skip this step. The script finds a global `playwright`.
-Set `SOCIAL_READER_CHROMIUM=/path/to/chrome` to use a specific browser binary.
+- If a global or local `playwright` is already installed, the script uses that instead.
+- `SOCIAL_READER_CHROMIUM=/path/to/chrome` sets a specific browser binary.
+- `SOCIAL_READER_NO_AUTO_INSTALL=1` turns off automatic installation.
+- Node.js 18+ is the only requirement. If `node` is missing, tell the user to install the LTS version from https://nodejs.org.
 
 ## Commands
 

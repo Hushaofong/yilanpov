@@ -5,6 +5,7 @@
 //   node social.mjs feed  <profile-url | ig:user | threads:user | fb:page> [--limit 12]
 //   node social.mjs shot  <url> --out page.png       # screenshot only (for vision models)
 //   node social.mjs login <instagram|threads|facebook> [--state file]   # headed login, saves session
+//   node social.mjs setup                            # download browser engine now (otherwise done on first use)
 //
 // Common options:
 //   --state <file>      Playwright storage-state JSON (default: $SOCIAL_READER_STATE or ~/.social-reader/state.json if it exists)
@@ -22,6 +23,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
   resolveTarget, parseJsonish, extractPosts, postFromOpenGraph, detectLoginWall, toMarkdown,
 } from './lib/extract.mjs';
@@ -43,17 +46,72 @@ function parseArgs(argv) {
 
 const args = parseArgs(process.argv.slice(2));
 const [cmd, target] = args._;
-const HELP = fs.readFileSync(new URL(import.meta.url)).toString().split('\n').slice(1, 22).map((l) => l.replace(/^\/\/ ?/, '')).join('\n');
+const HELP = fs.readFileSync(new URL(import.meta.url)).toString().split('\n').slice(1, 23).map((l) => l.replace(/^\/\/ ?/, '')).join('\n');
 
 if (!cmd || args.help || cmd === 'help') { console.log(HELP); process.exit(cmd ? 0 : 1); }
 
-// ---------- playwright loading ----------
+// ---------- playwright loading (auto-installs on first run) ----------
+// Dependencies go to a per-user folder, so this works even when the skill folder itself
+// is read-only (e.g. installed as a Claude Code plugin).
+const RUNTIME_DIR = process.env.SOCIAL_READER_HOME || path.join(os.homedir(), '.social-reader', 'runtime');
+
+function tryRequire(fromDir) {
+  try { return createRequire(path.join(fromDir, 'x.js'))('playwright'); } catch { return null; }
+}
+
+function run(command, cmdArgs, cwd) {
+  const r = spawnSync(command, cmdArgs, { cwd, stdio: ['ignore', 'inherit', 'inherit'], shell: process.platform === 'win32' });
+  if (r.status !== 0) throw new Error(`Setup step failed: ${command} ${cmdArgs.join(' ')}`);
+}
+
 async function loadPlaywright() {
   try { return await import('playwright'); } catch { /* try CJS resolution (honours NODE_PATH / global installs) */ }
-  try { return createRequire(import.meta.url)('playwright'); } catch { /* fallthrough */ }
-  try { return createRequire(path.join(process.cwd(), 'x.js'))('playwright'); } catch { /* fallthrough */ }
-  console.error('Playwright not found. Run:  npm install --prefix "' + path.resolve(path.dirname(new URL(import.meta.url).pathname), '..') + '" && npx playwright install chromium');
-  process.exit(2);
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const found = tryRequire(here) || tryRequire(process.cwd()) || tryRequire(RUNTIME_DIR);
+  if (found) return found;
+  if (process.env.SOCIAL_READER_NO_AUTO_INSTALL) {
+    console.error(`Playwright not found. Run: npm install playwright --prefix "${RUNTIME_DIR}"`);
+    process.exit(2);
+  }
+  // Progress goes to stderr; stdout stays clean JSON/Markdown.
+  console.error(`[social-reader] First run: installing the browser engine into ${RUNTIME_DIR} (1-5 minutes, only once)...`);
+  fs.mkdirSync(RUNTIME_DIR, { recursive: true });
+  if (!fs.existsSync(path.join(RUNTIME_DIR, 'package.json'))) {
+    fs.writeFileSync(path.join(RUNTIME_DIR, 'package.json'), JSON.stringify({ name: 'social-reader-runtime', private: true }, null, 2));
+  }
+  run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error', 'playwright@1'], RUNTIME_DIR);
+  await installChromium();
+  const pw = tryRequire(RUNTIME_DIR);
+  if (!pw) throw new Error(`Automatic setup finished but Playwright still cannot be loaded from ${RUNTIME_DIR}`);
+  console.error('[social-reader] Setup complete.');
+  return pw;
+}
+
+/** Find the installed playwright package folder (the same copy loadPlaywright() picked up). */
+function playwrightRoot() {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  for (const dir of [here, process.cwd(), RUNTIME_DIR]) {
+    try { return path.dirname(createRequire(path.join(dir, 'x.js')).resolve('playwright/package.json')); } catch { /* next */ }
+  }
+  return null;
+}
+
+async function installChromium() {
+  const root = playwrightRoot();
+  if (!root) throw new Error('Cannot locate Playwright to download Chromium. Run: npx playwright install chromium');
+  run(process.execPath, [path.join(root, 'cli.js'), 'install', 'chromium'], path.dirname(root));
+}
+
+/** Launch Chromium; if the browser binary is missing, download it once and retry. */
+async function launchChromium(pw, opts) {
+  try {
+    return await pw.chromium.launch(opts);
+  } catch (err) {
+    if (opts.executablePath || !/Executable doesn't exist|playwright install/i.test(String(err?.message))) throw err;
+    console.error('[social-reader] Downloading the Chromium browser (only once, 1-3 minutes)...');
+    await installChromium();
+    return pw.chromium.launch(opts);
+  }
 }
 
 // ---------- cookies ----------
@@ -100,7 +158,7 @@ const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (
 async function openContext(pw, { headed = false } = {}) {
   const launchOpts = { headless: !headed };
   if (process.env.SOCIAL_READER_CHROMIUM) launchOpts.executablePath = process.env.SOCIAL_READER_CHROMIUM;
-  const browser = await pw.chromium.launch(launchOpts);
+  const browser = await launchChromium(pw, launchOpts);
   const statePath = args.state || defaultStatePath();
   const ctxOpts = {
     userAgent: UA,
@@ -354,10 +412,17 @@ async function cmdLogin(pw) {
   } finally { await browser.close(); }
 }
 
+async function cmdSetup(pw) {
+  const browser = await launchChromium(pw, { headless: true });
+  const version = browser.version();
+  await browser.close();
+  return { ok: true, chromium: version, runtime: RUNTIME_DIR };
+}
+
 // ---------- main ----------
-const handlers = { read: cmdRead, feed: cmdFeed, shot: cmdShot, login: cmdLogin };
+const handlers = { read: cmdRead, feed: cmdFeed, shot: cmdShot, login: cmdLogin, setup: cmdSetup };
 if (!handlers[cmd]) { console.error(`Unknown command: ${cmd}\n\n${HELP}`); process.exit(1); }
-if (cmd !== 'login' && !target) { console.error(`Missing target.\n\n${HELP}`); process.exit(1); }
+if (cmd !== 'login' && cmd !== 'setup' && !target) { console.error(`Missing target.\n\n${HELP}`); process.exit(1); }
 
 try {
   const pw = await loadPlaywright();
