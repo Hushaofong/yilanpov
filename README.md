@@ -32,7 +32,7 @@
 打開「終端機」，貼上這行後按 Enter：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Hushaofong/yilanpov/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Hushaofong/yilanpov/HEAD/install.sh | bash
 ```
 
 它會檢查 Node.js、下載工具，並安裝需要的瀏覽器引擎（第一次約 1～5 分鐘）。再執行一次就是更新。

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # social-reader 一鍵安裝 / one-line installer (macOS & Linux)
 #
-#   curl -fsSL https://raw.githubusercontent.com/Hushaofong/yilanpov/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/Hushaofong/yilanpov/HEAD/install.sh | bash
 #
 # What it does:
 #   1. Checks that Node.js 18+ is installed (opens nodejs.org if not)
@@ -11,7 +11,7 @@
 set -euo pipefail
 
 REPO="${SOCIAL_READER_REPO:-Hushaofong/yilanpov}"
-REF="${SOCIAL_READER_REF:-main}"
+REF="${SOCIAL_READER_REF:-HEAD}"   # HEAD = the repo's default branch
 DEST="${SOCIAL_READER_DEST:-$HOME/.claude/skills/social-reader}"
 
 say()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
